@@ -1,0 +1,11 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["dub1"],
+  "functions": {
+    "api/sellora.mjs": { "includeFiles": "public/**" }
+  },
+  "rewrites": [
+    { "source": "/", "destination": "/api/sellora?__sellora_route=/" },
+    { "source": "/((?!api/sellora$).*)", "destination": "/api/sellora?__sellora_route=/$1" }
+  ]
+}
