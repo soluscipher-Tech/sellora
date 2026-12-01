@@ -23,7 +23,46 @@ function home(){
 }
 async function authView(){let mode='register';const box=$('div',{class:'card narrow'}),toggle=$('button',{class:'secondary',type:'button',text:'Already have an account? Sign in'});async function build(){box.replaceChildren($('span',{class:'eyebrow',text:'Sellora account'}),$('h2',{text:mode==='register'?'Create your merchant account':'Welcome back'}),$('p',{class:'muted',text:'Your secure local development workspace.'}),form([['email','Email address','email',{required:true,autocomplete:'email'}],['password','Password (12+ characters)','password',{required:true,minlength:12,autocomplete:mode==='register'?'new-password':'current-password'}]],mode==='register'?'Create account':'Sign in',async d=>{await api('/api/auth/'+mode,'POST',d);await app()}),toggle);toggle.textContent=mode==='register'?'Already registered? Sign in':'New here? Create account'}toggle.onclick=()=>{mode=mode==='register'?'login':'register';build()};await build();render(box)}
 async function app(){try{state.me=await api('/api/me')}catch{return authView()}if(!state.me.businesses.length)return onboarding();if(!state.active||!state.me.businesses.some(b=>b.slug===state.active))state.active=state.me.businesses[0].slug;return dashboard()}
-function onboarding(){const f=form([['name','Business name','text',{required:true,maxlength:150,placeholder:'Amy’s Collection'}],['slug','Store URL slug','text',{required:true,pattern:'[a-z0-9][a-z0-9-]{2,48}',placeholder:'amys-collection'}],['whatsapp','WhatsApp number (optional)','tel',{placeholder:'2348012345678'}]],'Create my storefront',async d=>{await api('/api/businesses','POST',d);state.active=d.slug;await app()});render($('div',{class:'card narrow'},$('span',{class:'eyebrow',text:'STEP 1 · WELCOME'}),$('h1',{text:'Tell us about your business'}),$('p',{class:'muted',text:'Give your business a name and shareable store address.'}),f))}
+function onboarding(){
+  const f=form([
+    ['name','Business name','text',{required:true,maxlength:150,placeholder:'Amy’s Collection'}],
+    ['slug','Store address','text',{required:true,maxlength:49,autocapitalize:'none',spellcheck:'false',placeholder:'amys-collection','aria-describedby':'store-path-preview'}],
+    ['whatsapp','WhatsApp number (optional)','tel',{placeholder:'08012345678 or +2348012345678',maxlength:35}]
+  ],'Create my storefront',async d=>{
+    const result=await api('/api/businesses','POST',d);
+    state.active=result.slug;
+    await app();
+  });
+  const name=f.elements.namedItem('name');
+  const slug=f.elements.namedItem('slug');
+  const preview=$('small',{id:'store-path-preview',class:'muted'});
+  slug.closest('label').append(preview);
+  const updatePreview=()=>{
+    preview.textContent=slug.value.trim()
+      ? 'Store path /s/'+slug.value.trim().toLowerCase()
+      : 'Use letters, numbers and hyphens.';
+  };
+  let customAddress=false;
+  name.addEventListener('input',()=>{
+    if(!customAddress){
+      slug.value=name.value.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
+        .replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,49).replace(/-+$/,'');
+    }
+    updatePreview();
+  });
+  slug.addEventListener('input',()=>{
+    customAddress=true;
+    if(slug.value!==slug.value.toLowerCase()){
+      const {selectionStart,selectionEnd}=slug;
+      slug.value=slug.value.toLowerCase();
+      slug.setSelectionRange(selectionStart,selectionEnd);
+    }
+    updatePreview();
+  });
+  updatePreview();
+  render($('div',{class:'card narrow'},$('h1',{text:'Tell us about your business'}),
+    $('p',{class:'muted',text:'Give your business a name and shareable store address.'}),f));
+}
 function button(text,action,secondary=false){return $('button',{class:secondary?'secondary':'',type:'button',text,onclick:action})}
 function navBtn(name,icon){return button(icon+'  '+name,()=>{state.tab=name.toLowerCase();dashboard()},state.tab!==name.toLowerCase())}
 async function dashboard(){const slug=state.active;const b=state.me.businesses.find(x=>x.slug===slug);if(!b)return app();let items=[],orders=[],insights=null;try{[items,orders,insights]=await Promise.all([api(`/api/stores/${slug}/products`),api(`/api/stores/${slug}/orders`),api(`/api/stores/${slug}/insights`)])}catch(e){return render($('p',{class:'error',text:e.message}))}state.products=items;state.orders=orders;const sidebar=$('aside',{class:'sidebar'},$('h3',{text:'✦ '+b.name}),...['Overview','Products','Orders','Storefront','AI assistant'].map((x,i)=>navBtn(x,['◫','▦','▤','◈','✦'][i])),$('hr'),button('＋ New business',()=>{onboarding()},true),button('↗ View store',()=>location.assign('/s/'+slug),true),button('Sign out',async()=>{await api('/api/auth/logout','POST');state.me=null;authView()},true));const content=$('section');let tab=state.tab;if(tab==='overview'){content.append($('div',{class:'row'},$('div',{},$('span',{class:'eyebrow',text:'BUSINESS OVERVIEW'}),$('h1',{text:'Your business, at a glance.'})),$('span',{class:'pill',text:'Local preview'})),$('div',{class:'grid'},...[[money(insights.paid_revenue),'Verified paid sales'],[String(insights.pending_orders),'Open orders'],[String(items.length),'Products listed']].map(([num,title])=>$('div',{class:'card stat'},$('p',{class:'muted',text:title}),$('strong',{text:num})))),$('div',{class:'grid two',style:'margin-top:18px'},$('div',{class:'card'},$('h3',{text:'Low-stock alerts'}),...(insights.low_stock.length?insights.low_stock.map(x=>$('p',{text:`${x.name} · ${x.stock} remaining`})):[ $('p',{class:'muted',text:'No low stock products.'}) ])),$('div',{class:'card'},$('h3',{text:'Get started'}),$('p',{class:'muted',text:'Add products, share your store, and manage orders in one place.'}),button('Add a product →',()=>{state.tab='products';dashboard()}))))}

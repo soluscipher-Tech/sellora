@@ -23,7 +23,11 @@ let bad=await fetch(url+'/api/auth/register',{method:'POST',headers:{'content-ty
 bad=await fetch(url+'/api/auth/register',{method:'POST',headers:{'content-type':'text/plain'},body:'{}'});assert.equal(bad.status,415);
 bad=await fetch(url+'/api/auth/register',{method:'POST',headers:{'content-type':'application/json'},body:'null'});assert.equal(bad.status,400);
 const a=await req('/api/auth/register','POST',{email:'alice@example.test',password:'supersecurepassword_A'});assert.equal(a.status,201);cookie=a.cookie;
-let r=await req('/api/businesses','POST',{name:'Alice Bags',slug:'alice-bags'});assert.equal(r.status,201);
+let r=await req('/api/businesses','POST',{name:'ALICE BAGS',slug:' ALICE-BAGS ',whatsapp:'08012345678'});assert.equal(r.status,201);assert.equal(r.data.slug,'alice-bags');
+r=await req('/api/stores/alice-bags');assert.equal(r.data.store.whatsapp,'2348012345678');
+r=await req('/api/businesses','POST',{name:'Another Store',slug:'ALICE-BAGS'});assert.equal(r.status,409);assert.match(r.data.error,/store address is taken/);
+r=await req('/api/businesses','POST',{name:'Another Store',slug:'another store'});assert.equal(r.status,400);assert.match(r.data.error,/Store address/);
+r=await req('/api/businesses','POST',{name:'Another Store',slug:'another-store',whatsapp:'call me'});assert.equal(r.status,400);assert.match(r.data.error,/WhatsApp/);
 r=await req('/api/stores/alice-bags/products','POST',{name:'Black Bag',price:1800000,stock:2,category:'Fashion'});assert.equal(r.status,201);const id=r.data.id;
 r=await req('/api/stores/alice-bags');assert.equal(r.data.products[0].name,'Black Bag');
 r=await req('/api/stores/alice-bags/orders','POST',{customer_name:'Customer One',items:[{id,quantity:1}]},'');assert.equal(r.status,201);assert.equal(r.data.total,1800000);assert.equal(r.data.payment_status,'unpaid');
@@ -73,7 +77,7 @@ let page=await fetch(url+receiptPath);
 assert.equal(page.status,200);
 assert.equal(page.headers.get('referrer-policy'),'no-referrer');
 assert.equal(page.headers.get('cache-control'),'private, no-store');
-assert.match(await page.text(),/Order confirmation.*Alice Bags/);
+assert.match(await page.text(),/Order confirmation.*ALICE BAGS/);
 assert.equal((await fetch(url+receiptPath.replace(/.$/,c=>c==='0'?'1':'0'))).status,404);
 const unrelatedPath=receiptPath.replace(receiptId,ordered);
 assert.equal((await fetch(url+unrelatedPath)).status,404);
@@ -95,7 +99,7 @@ if(process.env.TEST_DATABASE_URL){
 }
 page=await fetch(url+receiptPath);
 const receipt=await page.text();
-assert.match(receipt,/Payment receipt.*Alice Bags/);
+assert.match(receipt,/Payment receipt.*ALICE BAGS/);
 assert.match(receipt,/Black Bag/);
 assert.match(receipt,/Total paid.*18,000\.00/);
 assert.doesNotMatch(receipt,/Receipt Customer|08000000002/);

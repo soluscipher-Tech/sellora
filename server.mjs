@@ -107,7 +107,10 @@ const productPublic=(businessId)=>db.prepare('SELECT id,name,description,categor
 class Conflict extends Error {}
 const validId = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 const money=(value)=>Number.isSafeInteger(value)&&value>=0&&value<=1000000000000;
-const slugValid=s=>typeof s==='string'&&/^[a-z0-9][a-z0-9-]{2,48}$/.test(s);
+function whatsappDigits(value) {
+  const digits = value.replace(/\D/g,'');
+  return /^0\d{10}$/.test(digits) ? '234' + digits.slice(1) : digits;
+}
 const log=(b,u,action,detail={})=>hosted
   ? db.prepare('INSERT INTO audit(business_id,actor_id,action,detail) VALUES(?,?,?,?)').run(b,u,action,JSON.stringify(detail))
   : db.prepare('INSERT INTO audit(id,business_id,actor_id,action,detail) VALUES(?,?,?,?,?)').run(randomUUID(),b,u,action,JSON.stringify(detail));
@@ -157,7 +160,7 @@ if(path==='/api/auth/logout'&&req.method==='POST'){const cookie=(req.headers.coo
 if(path==='/api/me'&&req.method==='GET'){if(!user)return fail(res,401,'Authentication required');return json(res,200,{user,businesses:(await db.prepare('SELECT b.id,b.name,b.slug,b.whatsapp,b.theme,m.role FROM businesses b JOIN memberships m ON b.id=m.business_id WHERE m.user_id=?').all(user.id)).map(row=>({...row,theme:themeColour(row.theme),whatsapp:row.whatsapp||''}))})}
 const storeRoute=path.match(/^\/api\/stores\/([a-z0-9-]+)(?:\/(.*))?$/);
 if(storeRoute){const slug=storeRoute[1],sub=storeRoute[2]||'';
-if(sub===''&&req.method==='GET'){const b=await db.prepare('SELECT id,name,slug,theme,whatsapp FROM businesses WHERE slug=?'+(hosted?' AND published=TRUE':'')).get(slug);if(!b)return fail(res,404,'Store not found');return json(res,200,{store:{name:b.name,slug:b.slug,theme:themeColour(b.theme),whatsapp:b.whatsapp||''},products:(await productPublic(b.id)).map(({price,...product})=>({...product,price:asMoney(price)}))});}
+if(sub===''&&req.method==='GET'){const b=await db.prepare('SELECT id,name,slug,theme,whatsapp FROM businesses WHERE slug=?'+(hosted?' AND published=TRUE':'')).get(slug);if(!b)return fail(res,404,'Store not found');return json(res,200,{store:{name:b.name,slug:b.slug,theme:themeColour(b.theme),whatsapp:whatsappDigits(b.whatsapp||'')},products:(await productPublic(b.id)).map(({price,...product})=>({...product,price:asMoney(price)}))});}
 if(sub==='orders'&&req.method==='POST'){const b=await db.prepare('SELECT id,name,slug FROM businesses WHERE slug=?'+(hosted?' AND published=TRUE':'')).get(slug);if(!b)return fail(res,404,'Store not found');const d=await body(req);if(typeof d.customer_name!=='string'||!d.customer_name.trim()||d.customer_name.length>150||!Array.isArray(d.items)||d.items.length===0||d.items.length>30)return fail(res,400,'Invalid order');
 const aggregated=new Map();for(const item of d.items){if(!item||!validId(item.id)||!Number.isSafeInteger(item.quantity)||item.quantity<1||item.quantity>1000)return fail(res,400,'Invalid cart');const id=item.id.toLowerCase();const quantity=(aggregated.get(id)||0)+item.quantity;if(quantity>1000)return fail(res,400,'Product quantity exceeds limit');aggregated.set(id,quantity)}
 if(aggregated.size>30)return fail(res,400,'Cart too large');
@@ -215,12 +218,41 @@ if(!response.ok)return fail(res,502,'AI provider request failed');const result=a
 if(sub==='theme'&&req.method==='PATCH'){if(b.role!=='owner')return fail(res,403,'Owner permission required');const d=await body(req);if(typeof d.theme!=='string'||!/^#[0-9a-fA-F]{6}$/.test(d.theme))return fail(res,400,'Enter a valid hex colour');const themeSql=hosted?"UPDATE businesses SET theme=jsonb_set(theme,'{accent}',to_jsonb(?::text)) WHERE id=?":'UPDATE businesses SET theme=? WHERE id=?';
 await db.prepare(themeSql).run(d.theme,b.id);await log(b.id,user.id,'store.theme_updated',{theme:d.theme});return json(res,200,{theme:d.theme})}
 return fail(res,404,'Route not found');}
-if(path==='/api/businesses'&&req.method==='POST'){if(!user)return fail(res,401,'Authentication required');const d=await body(req);if(typeof d.name!=='string'||d.name.trim().length<2||d.name.length>150||!slugValid(d.slug))return fail(res,400,'Invalid store details');if(await db.prepare('SELECT id FROM businesses WHERE slug=?').get(d.slug))return fail(res,409,'Store URL already taken');const id=randomUUID();await db.transaction(async()=>{
-const sql=hosted?'INSERT INTO businesses(id,name,slug,whatsapp,published) VALUES(?,?,?,?,TRUE)':'INSERT INTO businesses(id,name,slug,whatsapp) VALUES(?,?,?,?)';
-await db.prepare(sql).run(id,d.name.trim(),d.slug,String(d.whatsapp||'').slice(0,35));
-await db.prepare('INSERT INTO memberships(business_id,user_id,role) VALUES(?,?,?)').run(id,user.id,'owner');
-await log(id,user.id,'business.created');
-});return json(res,201,{id,slug:d.slug});}
+if(path==='/api/businesses'&&req.method==='POST'){
+  if(!user)return fail(res,401,'Authentication required');
+  const d=await body(req);
+  const name=typeof d.name==='string' ? d.name.trim() : '';
+  const slug=typeof d.slug==='string' ? d.slug.trim().toLowerCase() : '';
+  if(name.length<2||name.length>150)return fail(res,400,'Business name must be 2–150 characters.');
+  if(!/^[a-z0-9][a-z0-9-]{2,48}$/.test(slug)){
+    return fail(res,400,'Store address must be 3–49 characters, using letters, numbers or hyphens, and start with a letter or number.');
+  }
+  const phone=d.whatsapp??'';
+  if(typeof phone!=='string'||phone.length>35||!/^[+\d\s().-]*$/.test(phone)){
+    return fail(res,400,'Enter a valid WhatsApp number or leave it blank.');
+  }
+  const whatsapp=whatsappDigits(phone);
+  if(phone.trim()&&!/^[1-9]\d{6,14}$/.test(whatsapp)){
+    return fail(res,400,'Enter a WhatsApp number with its country code, or an 11-digit Nigerian number starting with 0.');
+  }
+  const taken=()=>db.prepare('SELECT id FROM businesses WHERE slug=?').get(slug);
+  if(await taken())return fail(res,409,'That store address is taken. Choose a different address.');
+  const id=randomUUID();
+  try {
+    await db.transaction(async()=>{
+      const sql=hosted?'INSERT INTO businesses(id,name,slug,whatsapp,published) VALUES(?,?,?,?,TRUE)':'INSERT INTO businesses(id,name,slug,whatsapp) VALUES(?,?,?,?)';
+      await db.prepare(sql).run(id,name,slug,whatsapp);
+      await db.prepare('INSERT INTO memberships(business_id,user_id,role) VALUES(?,?,?)').run(id,user.id,'owner');
+      await log(id,user.id,'business.created');
+    });
+  } catch (error) {
+    if ((error.code==='23505'||error.code==='ERR_SQLITE_ERROR')&&await taken()){
+      return fail(res,409,'That store address is taken. Choose a different address.');
+    }
+    throw error;
+  }
+  return json(res,201,{id,slug});
+}
 if(path==='/'||path==='/app'||path.startsWith('/s/')){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});return res.end(readFileSync(new URL('./public/index.html',import.meta.url)));}
 if(path==='/app.js'||path==='/style.css'){res.writeHead(200,{'Content-Type':path.endsWith('.js')?'text/javascript':'text/css','Cache-Control':'no-cache'});return res.end(readFileSync(root+'public'+path));}
 return fail(res,404,'Not found');
