@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 const src=process.cwd();
 const base=mkdtempSync(join(tmpdir(),'sellora-tests-'));mkdirSync(join(base,'public'));cpSync(join(src,'server.mjs'),join(base,'server.mjs'));cpSync(join(src,'public'),join(base,'public'),{recursive:true,force:true});
-for (const name of ['persistence.mjs','receipts.mjs']) cpSync(join(src,name),join(base,name));
+for (const name of ['persistence.mjs','receipts.mjs','supabase-ca.mjs']) cpSync(join(src,name),join(base,name));
 if(process.env.TEST_DATABASE_URL) symlinkSync(join(src,'node_modules'),join(base,'node_modules'),'junction');
 const port=37000+Math.floor(Math.random()*20000);
 const child=spawn(process.execPath,['server.mjs'],{cwd:base,env:{...process.env,PORT:String(port),DATABASE_URL:process.env.TEST_DATABASE_URL||'',SESSION_SECRET:'synthetic-test-secret-not-for-deployment'},stdio:'pipe'});
