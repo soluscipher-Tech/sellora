@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 const src=process.cwd();
 const base=mkdtempSync(join(tmpdir(),'sellora-tests-'));mkdirSync(join(base,'public'));cpSync(join(src,'server.mjs'),join(base,'server.mjs'));cpSync(join(src,'public'),join(base,'public'),{recursive:true,force:true});
-for (const name of ['persistence.mjs','receipts.mjs','supabase-ca.mjs']) cpSync(join(src,name),join(base,name));
+for (const name of ['persistence.mjs','receipts.mjs','supabase-ca.mjs','shopping-assistant.mjs']) cpSync(join(src,name),join(base,name));
 if(process.env.TEST_DATABASE_URL) symlinkSync(join(src,'node_modules'),join(base,'node_modules'),'junction');
 const port=37000+Math.floor(Math.random()*20000);
 const child=spawn(process.execPath,['server.mjs'],{cwd:base,env:{...process.env,PORT:String(port),DATABASE_URL:process.env.TEST_DATABASE_URL||'',SESSION_SECRET:'synthetic-test-secret-not-for-deployment'},stdio:'pipe'});
@@ -42,6 +42,9 @@ r=await req('/api/stores/alice-bags/orders/'+aliceOrder.data[0].id,'PATCH',{stat
 r=await req('/api/stores/alice-bags');assert.equal(r.data.products[0].stock,2);
 r=await req('/api/stores/alice-bags/products/'+id,'PATCH',{stock:5,published:false});assert.equal(r.status,200);
 r=await req('/api/stores/alice-bags');assert.equal(r.data.products.length,0);
+r=await req('/api/stores/alice-bags/shopping-assistant','POST',{question:'black bags'},'');
+assert.deepEqual(r.data.products,[]);
+
 r=await req('/api/stores/alice-bags/products/'+id,'PATCH',{published:true});assert.equal(r.status,200);
 r=await req('/api/stores/alice-bags');assert.equal(r.data.products[0].stock,5);
 
@@ -49,6 +52,22 @@ const firstCookie=cookie;const bob=await req('/api/auth/register','POST',{email:
 r=await req('/api/stores/alice-bags/products');assert.equal(r.status,403);r=await req('/api/stores/alice-bags/orders');assert.equal(r.status,403);
 r=await req('/api/businesses','POST',{name:'Bob Watches',slug:'bob-watches'});assert.equal(r.status,201);
 r=await req('/api/stores/bob-watches/products');assert.deepEqual(r.data,[]);
+r=await req('/api/stores/bob-watches/products','POST',{name:'Black Bag',price:1900000,stock:3});
+assert.equal(r.status,201);
+const bobBag=r.data.id;
+const ask=(shop,question)=>req('/api/stores/'+shop+'/shopping-assistant','POST',{question},'');
+r=await ask('alice-bags','Show me black bags under ₦25,000');
+assert.equal(r.status,200);
+assert.deepEqual(r.data.products.map(p=>p.id),[id]);
+r=await ask('bob-watches','Add 2 black bags to my cart');
+assert.deepEqual(r.data.products.map(p=>p.id),[bobBag]);
+assert.equal(r.data.quantity,2);
+r=await ask('alice-bags','black bags under ₦10k');assert.deepEqual(r.data.products,[]);
+r=await ask('alice-bags','Where is my order?');assert.deepEqual(r.data.products,[]);
+assert.equal((await ask('unknown-store','bags')).status,404);
+assert.equal((await ask('alice-bags','')).status,400);
+assert.equal((await req('/api/stores/alice-bags/orders','POST',{customer_name:'Scope check',items:[{id:bobBag,quantity:1}]},'')).status,409);
+
 r=await req('/api/stores/alice-bags/products','GET',undefined,firstCookie);assert.equal(r.data.length,1);
 r=await req('/api/stores/alice-bags/theme','PATCH',{theme:'#134e4a'});assert.equal(r.status,403);
 const cart={customer_name:'Concurrent checkout',items:[{id,quantity:5}]};

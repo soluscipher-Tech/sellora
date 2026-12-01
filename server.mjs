@@ -1,3 +1,4 @@
+import {shopSearch} from './shopping-assistant.mjs';
 import http from 'node:http';
 import {DatabaseSync} from 'node:sqlite';
 import {randomUUID,createHmac,timingSafeEqual,randomBytes,scrypt} from 'node:crypto';
@@ -103,6 +104,7 @@ const getUser=async req=>{const cookie=(req.headers.cookie||'').split(';').map(x
 const setSession=async userId=>{const token=randomBytes(32).toString('hex');await db.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)').run(tokenHash(token),userId,expiry(Date.now()+TTL*1000));return {[ 'Set-Cookie']:`${COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${TTL}${secureCookie}`}};
 const body=async req=>{const chunks=[];let total=0;for await(const chunk of req.iterator({destroyOnReturn:false})){total+=chunk.length;if(total>64000){req.resume();throw Error('too_large')}chunks.push(chunk)}const parsed=JSON.parse(Buffer.concat(chunks,total).toString('utf8')||'{}');if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new SyntaxError('Object required');return parsed};
 const businessFor=(userId,slug)=>db.prepare('SELECT b.* ,m.role FROM businesses b JOIN memberships m ON m.business_id=b.id WHERE m.user_id=? AND b.slug=?').get(userId,slug);
+const publishedStore=slug=>db.prepare('SELECT id,name,slug,theme,whatsapp FROM businesses WHERE slug=?'+(hosted?' AND published=TRUE':'')).get(slug);
 const productPublic=(businessId)=>db.prepare('SELECT id,name,description,category,price,stock FROM catalog WHERE business_id=? AND published=TRUE ORDER BY created_at DESC').all(businessId);
 class Conflict extends Error {}
 const validId = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
@@ -139,7 +141,7 @@ if(path==='/api/health'){
       return json(res,503,{status:'unavailable'});
     }
   }
-  return json(res,200,{status:'ok',version:'0.7.0'});
+  return json(res,200,{status:'ok',version:'0.8.0'});
 }
 if(path==='/api/auth/register'&&req.method==='POST'){
 const d=await body(req);const email=String(d.email||'').trim().toLowerCase(),password=d.password;
@@ -160,8 +162,18 @@ if(path==='/api/auth/logout'&&req.method==='POST'){const cookie=(req.headers.coo
 if(path==='/api/me'&&req.method==='GET'){if(!user)return fail(res,401,'Authentication required');return json(res,200,{user,businesses:(await db.prepare('SELECT b.id,b.name,b.slug,b.whatsapp,b.theme,m.role FROM businesses b JOIN memberships m ON b.id=m.business_id WHERE m.user_id=?').all(user.id)).map(row=>({...row,theme:themeColour(row.theme),whatsapp:row.whatsapp||''}))})}
 const storeRoute=path.match(/^\/api\/stores\/([a-z0-9-]+)(?:\/(.*))?$/);
 if(storeRoute){const slug=storeRoute[1],sub=storeRoute[2]||'';
-if(sub===''&&req.method==='GET'){const b=await db.prepare('SELECT id,name,slug,theme,whatsapp FROM businesses WHERE slug=?'+(hosted?' AND published=TRUE':'')).get(slug);if(!b)return fail(res,404,'Store not found');return json(res,200,{store:{name:b.name,slug:b.slug,theme:themeColour(b.theme),whatsapp:whatsappDigits(b.whatsapp||'')},products:(await productPublic(b.id)).map(({price,...product})=>({...product,price:asMoney(price)}))});}
-if(sub==='orders'&&req.method==='POST'){const b=await db.prepare('SELECT id,name,slug FROM businesses WHERE slug=?'+(hosted?' AND published=TRUE':'')).get(slug);if(!b)return fail(res,404,'Store not found');const d=await body(req);if(typeof d.customer_name!=='string'||!d.customer_name.trim()||d.customer_name.length>150||!Array.isArray(d.items)||d.items.length===0||d.items.length>30)return fail(res,400,'Invalid order');
+if(sub===''&&req.method==='GET'){const b=await publishedStore(slug);if(!b)return fail(res,404,'Store not found');return json(res,200,{store:{name:b.name,slug:b.slug,theme:themeColour(b.theme),whatsapp:whatsappDigits(b.whatsapp||'')},products:(await productPublic(b.id)).map(({price,...product})=>({...product,price:asMoney(price)}))});}
+if(sub==='shopping-assistant'&&req.method==='POST'){
+  if(limited('shop-search:'+req.socket.remoteAddress,60))return fail(res,429,'Too many searches. Please try again in a minute.');
+  const input=await body(req);
+  const question=typeof input.question==='string' ? input.question.trim() : '';
+  if(!question||question.length>180)return fail(res,400,'Enter a product question of up to 180 characters.');
+  const store=await publishedStore(slug);
+  if(!store)return fail(res,404,'Store not found');
+  const products=(await productPublic(store.id)).map(row=>({...row,price:asMoney(row.price)}));
+  return json(res,200,shopSearch(question,products));
+}
+if(sub==='orders'&&req.method==='POST'){const b=await publishedStore(slug);if(!b)return fail(res,404,'Store not found');const d=await body(req);if(typeof d.customer_name!=='string'||!d.customer_name.trim()||d.customer_name.length>150||!Array.isArray(d.items)||d.items.length===0||d.items.length>30)return fail(res,400,'Invalid order');
 const aggregated=new Map();for(const item of d.items){if(!item||!validId(item.id)||!Number.isSafeInteger(item.quantity)||item.quantity<1||item.quantity>1000)return fail(res,400,'Invalid cart');const id=item.id.toLowerCase();const quantity=(aggregated.get(id)||0)+item.quantity;if(quantity>1000)return fail(res,400,'Product quantity exceeds limit');aggregated.set(id,quantity)}
 if(aggregated.size>30)return fail(res,400,'Cart too large');
 const create=()=>db.transaction(async()=>{let total=0;const items=[];for(const [id,q] of [...aggregated].sort(([a],[b])=>a.localeCompare(b))){const p=await db.prepare('SELECT * FROM catalog WHERE business_id=? AND id=? AND published=TRUE'+locked).get(b.id,id);if(!p||p.stock<q)throw new Conflict('Product unavailable or insufficient stock');items.push({p,q});total+=asMoney(p.price)*q;if(!money(total))throw new Conflict('Order total too large');}
