@@ -22,6 +22,7 @@ try {
     'create extension if not exists pgcrypto;', ''
   ));
   await database.exec(migration('20261130074432_sellora_app_persistence.sql'));
+  await database.exec(migration('20261201210000_sellora_sales_inbox.sql'));
   await database.exec('SET search_path=sellora_app; SET ROLE sellora_app_runtime;');
   await socket.start();
   const child = spawn(process.execPath,['--test','tests/api.test.mjs'],{

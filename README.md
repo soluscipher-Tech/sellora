@@ -82,3 +82,7 @@ Configure `DATABASE_URL` and `SESSION_SECRET` as sensitive Preview-only variable
 ## Customer receipts
 
 After checkout, the shopper can save a private link to their order confirmation and receipt. Once the database records verified payment, the page shows the merchant name and brand colour, order reference, date, itemised charges and total. Use the browser print dialog to print or save as PDF. Merchants can reopen receipts from paid orders. The current implementation uses the existing brand colour and name and has no live payment provider integration.
+
+## Sales Inbox
+
+Owners and managers can record leads, set follow-up dates, and prepare a checkout link for a published product. Links expire after seven days and can create one attributed order. The shopper confirms their cart. Paid status follows the linked order's payment status. Follow-up drafts are copied and sent by the merchant. Live payment verification still requires a gateway integration.

@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 const src=process.cwd();
 const base=mkdtempSync(join(tmpdir(),'sellora-tests-'));mkdirSync(join(base,'public'));cpSync(join(src,'server.mjs'),join(base,'server.mjs'));cpSync(join(src,'public'),join(base,'public'),{recursive:true,force:true});
-for (const name of ['persistence.mjs','receipts.mjs','supabase-ca.mjs','shopping-assistant.mjs']) cpSync(join(src,name),join(base,name));
+for (const name of ['persistence.mjs','receipts.mjs','supabase-ca.mjs','shopping-assistant.mjs','sales-inbox.mjs']) cpSync(join(src,name),join(base,name));
 if(process.env.TEST_DATABASE_URL) symlinkSync(join(src,'node_modules'),join(base,'node_modules'),'junction');
 const port=37000+Math.floor(Math.random()*20000);
 const child=spawn(process.execPath,['server.mjs'],{cwd:base,env:{...process.env,PORT:String(port),DATABASE_URL:process.env.TEST_DATABASE_URL||'',SESSION_SECRET:'synthetic-test-secret-not-for-deployment'},stdio:'pipe'});
@@ -87,9 +87,40 @@ const cancellations=await Promise.all([
 assert.deepEqual(cancellations.map(result=>result.status).sort(),[200,409]);
 assert.equal((await req('/api/stores/alice-bags')).data.products[0].stock,5);
 // Exercise receipt rendering with a synthetic verified payment in the test database.
-const receiptOrder=await req('/api/stores/alice-bags/orders','POST',{
-  customer_name:'Receipt Customer',customer_phone:'08000000002',items:[{id,quantity:1}]
-},'');
+const leadData={name:'Synthetic prospect',phone:'08000000002',stage:'interested',notes:'Asked for a black bag',follow_up:'2027-01-01'};
+const lead=await req('/api/stores/alice-bags/leads','POST',leadData,firstCookie);
+assert.equal(lead.status,201);
+const leadPath='/api/stores/alice-bags/leads/'+lead.data.id;
+assert.equal((await req('/api/stores/alice-bags/leads','GET',undefined,'')).status,401);
+assert.equal((await req('/api/stores/alice-bags/leads')).status,403);
+assert.deepEqual((await req('/api/stores/bob-watches/leads')).data,[]);
+assert.equal((await req('/api/stores/bob-watches/leads/'+lead.data.id,'PATCH',leadData)).status,404);
+assert.equal((await req(leadPath,'PATCH',{...leadData,stage:'paid'},firstCookie)).status,400);
+assert.equal((await req(leadPath,'PATCH',{...leadData,follow_up:'2027-02-30'},firstCookie)).status,400);
+assert.equal((await req(leadPath,'PATCH',{...leadData,notes:'Ready to order'},firstCookie)).status,200);
+const getLead=async()=> (await req('/api/stores/alice-bags/leads','GET',undefined,firstCookie)).data.find(item=>item.id===lead.data.id);
+assert.equal((await getLead()).notes,'Ready to order');
+assert.equal((await getLead()).follow_up,'2027-01-01');
+assert.equal((await getLead()).status,'interested');
+assert.equal((await req(leadPath+'/checkout-link','POST',{productId:bobBag,quantity:1},firstCookie)).status,409);
+const link=await req(leadPath+'/checkout-link','POST',{productId:id,quantity:1},firstCookie);
+assert.equal(link.status,200);
+assert.match(link.data.path,/^\/s\/alice-bags#checkout=/);
+assert.doesNotMatch(link.data.path,/prospect|08000000002/);
+const leadToken=link.data.path.split('#checkout=')[1];
+const orderInput={customer_name:'Receipt Customer',customer_phone:'08000000002',items:[{id,quantity:1}],lead_token:leadToken};
+const forged=leadToken.replace(/.$/,char=>char==='0'?'1':'0');
+assert.equal((await req('/api/stores/alice-bags/orders','POST',{...orderInput,lead_token:forged},'')).status,400);
+assert.equal((await req('/api/stores/bob-watches/orders','POST',{...orderInput,items:[{id:bobBag,quantity:1}]},'')).status,400);
+const attempts=await Promise.all([
+  req('/api/stores/alice-bags/orders','POST',orderInput,''),
+  req('/api/stores/alice-bags/orders','POST',orderInput,'')
+]);
+assert.deepEqual(attempts.map(result=>result.status).sort(),[201,409]);
+const receiptOrder=attempts.find(result=>result.status===201);
+assert.equal((await getLead()).status,'checkout_started');
+assert.equal((await getLead()).order_id,receiptOrder.data.id);
+assert.equal((await req('/api/stores/alice-bags')).data.products[0].stock,4);
 assert.equal(receiptOrder.status,201);
 const {id:receiptId,receipt_url:receiptPath}=receiptOrder.data;
 let page=await fetch(url+receiptPath);
@@ -116,6 +147,7 @@ if(process.env.TEST_DATABASE_URL){
     database.close();
   }
 }
+assert.equal((await getLead()).status,'paid');
 page=await fetch(url+receiptPath);
 const receipt=await page.text();
 assert.match(receipt,/Payment receipt.*ALICE BAGS/);

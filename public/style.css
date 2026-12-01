@@ -15,3 +15,11 @@
 .customer-record{border-bottom:1px solid var(--line);padding:12px 0}
 .customer-record summary{cursor:pointer}
 .customer-record summary span{margin-left:10px;color:#4b655b}
+
+.lead-list{display:grid;gap:12px}
+.lead-card{margin-top:12px}
+.lead-card>summary{cursor:pointer;padding:6px 0;line-height:2}
+.lead-card>summary .pill{margin-left:10px}
+.lead-card>.form,.lead-checkout{margin-top:14px}
+.lead-checkout{border-top:1px solid var(--line);padding-top:10px}
+.lead-filter{margin:18px 0}

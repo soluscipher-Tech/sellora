@@ -1,3 +1,4 @@
+import {readLead,salesLinks} from './sales-inbox.mjs';
 import {shopSearch} from './shopping-assistant.mjs';
 import http from 'node:http';
 import {DatabaseSync} from 'node:sqlite';
@@ -31,6 +32,12 @@ CREATE INDEX IF NOT EXISTS catalog_tenant ON catalog(business_id,created_at DESC
 CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY,business_id TEXT NOT NULL REFERENCES businesses(id),customer_name TEXT NOT NULL,customer_phone TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'new',payment_status TEXT NOT NULL DEFAULT 'unpaid',source TEXT NOT NULL DEFAULT 'storefront',total INTEGER NOT NULL CHECK(total>=0),created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS orders_tenant ON orders(business_id,created_at DESC);
 CREATE TABLE IF NOT EXISTS order_items(id TEXT PRIMARY KEY,order_id TEXT NOT NULL REFERENCES orders(id),product_id TEXT NOT NULL REFERENCES catalog(id),name TEXT NOT NULL,quantity INTEGER NOT NULL,unit_price INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS leads(
+ id TEXT PRIMARY KEY,business_id TEXT NOT NULL REFERENCES businesses(id),
+ name TEXT NOT NULL,phone TEXT NOT NULL DEFAULT '',stage TEXT NOT NULL DEFAULT 'new' CHECK(stage IN ('new','interested','closed')),
+ notes TEXT NOT NULL DEFAULT '',follow_up TEXT,order_id TEXT UNIQUE REFERENCES orders(id),created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS leads_tenant ON leads(business_id,created_at DESC);
 CREATE TABLE IF NOT EXISTS audit(id TEXT PRIMARY KEY,business_id TEXT NOT NULL,actor_id TEXT,action TEXT NOT NULL,detail TEXT NOT NULL DEFAULT '{}',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);`);
 const transactionContext = new AsyncLocalStorage();
 let pending = Promise.resolve();
@@ -99,6 +106,7 @@ if (!sessionSecret || (hosted && Buffer.byteLength(sessionSecret) < 32)) {
   throw new Error('Hosted database mode requires a SESSION_SECRET of at least 32 bytes');
 }
 const receipts=receiptLinks(sessionSecret);
+const leadLinks=salesLinks(sessionSecret);
 const tokenHash=t=>createHmac('sha256',sessionSecret).update(t).digest('hex');
 const getUser=async req=>{const cookie=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(COOKIE+'='));if(!cookie)return null;const token=cookie.substring(COOKIE.length+1);const session=await db.prepare('SELECT u.id,u.email FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND expires_at>?').get(tokenHash(token),expiry(Date.now()));return session||null};
 const setSession=async userId=>{const token=randomBytes(32).toString('hex');await db.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)').run(tokenHash(token),userId,expiry(Date.now()+TTL*1000));return {[ 'Set-Cookie']:`${COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${TTL}${secureCookie}`}};
@@ -136,12 +144,13 @@ if(path==='/api/health'){
   if (hosted) {
     try {
       await db.prepare('SELECT id FROM businesses LIMIT 1').get();
+      await db.prepare('SELECT id FROM leads LIMIT 1').get();
     } catch (error) {
       console.error('Database readiness failed', error.code || error.name);
       return json(res,503,{status:'unavailable'});
     }
   }
-  return json(res,200,{status:'ok',version:'0.8.0'});
+  return json(res,200,{status:'ok',version:'0.9.0'});
 }
 if(path==='/api/auth/register'&&req.method==='POST'){
 const d=await body(req);const email=String(d.email||'').trim().toLowerCase(),password=d.password;
@@ -176,14 +185,77 @@ if(sub==='shopping-assistant'&&req.method==='POST'){
 if(sub==='orders'&&req.method==='POST'){const b=await publishedStore(slug);if(!b)return fail(res,404,'Store not found');const d=await body(req);if(typeof d.customer_name!=='string'||!d.customer_name.trim()||d.customer_name.length>150||!Array.isArray(d.items)||d.items.length===0||d.items.length>30)return fail(res,400,'Invalid order');
 const aggregated=new Map();for(const item of d.items){if(!item||!validId(item.id)||!Number.isSafeInteger(item.quantity)||item.quantity<1||item.quantity>1000)return fail(res,400,'Invalid cart');const id=item.id.toLowerCase();const quantity=(aggregated.get(id)||0)+item.quantity;if(quantity>1000)return fail(res,400,'Product quantity exceeds limit');aggregated.set(id,quantity)}
 if(aggregated.size>30)return fail(res,400,'Cart too large');
-const create=()=>db.transaction(async()=>{let total=0;const items=[];for(const [id,q] of [...aggregated].sort(([a],[b])=>a.localeCompare(b))){const p=await db.prepare('SELECT * FROM catalog WHERE business_id=? AND id=? AND published=TRUE'+locked).get(b.id,id);if(!p||p.stock<q)throw new Conflict('Product unavailable or insufficient stock');items.push({p,q});total+=asMoney(p.price)*q;if(!money(total))throw new Conflict('Order total too large');}
+const leadId=d.lead_token===undefined?null:leadLinks.read(b.id,d.lead_token);
+if(d.lead_token!==undefined&&!leadId)return fail(res,400,'This checkout link is invalid or has expired. Ask the store for a new link.');
+const create=()=>db.transaction(async()=>{
+if(leadId){
+  const lead=await db.prepare('SELECT order_id,stage FROM leads WHERE business_id=? AND id=?'+locked).get(b.id,leadId);
+  if(!lead||lead.order_id||lead.stage==='closed')throw new Conflict('This checkout link is no longer available. Ask the store for a new link.');
+}
+let total=0;const items=[];for(const [id,q] of [...aggregated].sort(([a],[b])=>a.localeCompare(b))){const p=await db.prepare('SELECT * FROM catalog WHERE business_id=? AND id=? AND published=TRUE'+locked).get(b.id,id);if(!p||p.stock<q)throw new Conflict('Product unavailable or insufficient stock');items.push({p,q});total+=asMoney(p.price)*q;if(!money(total))throw new Conflict('Order total too large');}
 const orderId=randomUUID();await db.prepare('INSERT INTO orders(id,business_id,customer_name,customer_phone,source,total) VALUES(?,?,?,?,?,?)').run(orderId,b.id,d.customer_name.trim(),String(d.customer_phone||'').slice(0,35),'storefront',total);
 for(const {p,q} of items){await db.prepare('UPDATE catalog SET stock=stock-? WHERE business_id=? AND id=? AND stock>=?').run(q,b.id,p.id,q);if(hosted){
   await db.prepare('INSERT INTO order_items(id,business_id,order_id,product_id,name,quantity,unit_price) VALUES(?,?,?,?,?,?,?)').run(randomUUID(),b.id,orderId,p.id,p.name,q,p.price)
 }else{
   await db.prepare('INSERT INTO order_items VALUES(?,?,?,?,?,?)').run(randomUUID(),orderId,p.id,p.name,q,p.price)
-}}await log(b.id,null,'order.created',{orderId});return {id:orderId,total,payment_status:'unpaid',fulfillment_status:'new',receipt_url:receipts.path(orderId)};});return json(res,201,await create());}
+}}
+if(leadId){
+  await db.prepare('UPDATE leads SET order_id=? WHERE id=? AND business_id=?').run(orderId,leadId,b.id);
+  await log(b.id,null,'lead.order_linked',{leadId,orderId});
+}
+await log(b.id,null,'order.created',{orderId});return {id:orderId,total,payment_status:'unpaid',fulfillment_status:'new',receipt_url:receipts.path(orderId)};});return json(res,201,await create());}
 if(!user)return fail(res,401,'Authentication required');const b=await businessFor(user.id,slug);if(!b)return fail(res,403,'Access denied');
+if(sub==='leads'||sub.startsWith('leads/')){
+  if(!['owner','manager'].includes(b.role))return fail(res,403,'Insufficient permissions');
+  if(sub==='leads'&&req.method==='GET'){
+    const leads=await db.prepare(`SELECT l.*, CAST(l.follow_up AS TEXT) AS follow_up_day, o.status AS order_status, o.payment_status
+      FROM leads l LEFT JOIN orders o ON o.id=l.order_id AND o.business_id=l.business_id
+      WHERE l.business_id=? ORDER BY l.created_at DESC, l.id`).all(b.id);
+    return json(res,200,leads.map(lead=>({
+      id:lead.id,name:lead.name,phone:lead.phone,notes:lead.notes,follow_up:lead.follow_up_day,stage:lead.stage,
+      order_id:lead.order_id,status:lead.payment_status==='paid'?'paid':lead.payment_status==='refunded'?'refunded':
+        lead.order_status==='cancelled'?'cancelled':lead.order_id?'checkout_started':lead.stage
+    })));
+  }
+  if(sub==='leads'&&req.method==='POST'){
+    const input=readLead(await body(req));
+    if(!input)return fail(res,400,'Enter a lead name, valid follow-up date and a supported stage.');
+    const id=randomUUID();
+    await db.transaction(async()=>{
+      await db.prepare('INSERT INTO leads(id,business_id,name,phone,stage,notes,follow_up) VALUES(?,?,?,?,?,?,?)')
+        .run(id,b.id,input.name,input.phone,input.stage,input.notes,input.followUp);
+      await log(b.id,user.id,'lead.created',{leadId:id});
+    });
+    return json(res,201,{id});
+  }
+  const route=sub.match(/^leads\/([^/]+)(?:\/(checkout-link))?$/);
+  if(!route||!validId(route[1]))return fail(res,404,'Lead not found');
+  const [,id,action]=route;
+  if(!action&&req.method==='PATCH'){
+    const input=readLead(await body(req));
+    if(!input)return fail(res,400,'Enter a lead name, valid follow-up date and a supported stage.');
+    const update=await db.transaction(async()=>{
+      const result=await db.prepare('UPDATE leads SET name=?,phone=?,stage=?,notes=?,follow_up=? WHERE id=? AND business_id=?')
+        .run(input.name,input.phone,input.stage,input.notes,input.followUp,id,b.id);
+      if(result.changes)await log(b.id,user.id,'lead.updated',{leadId:id});
+      return result.changes;
+    });
+    return update?json(res,200,{id}):fail(res,404,'Lead not found');
+  }
+  if(action==='checkout-link'&&req.method==='POST'){
+    const {productId,quantity}=await body(req);
+    if(!validId(productId)||!Number.isInteger(quantity)||quantity<1||quantity>1000)return fail(res,400,'Select a product and valid quantity.');
+    const lead=await db.prepare('SELECT id,order_id,stage FROM leads WHERE id=? AND business_id=?').get(id,b.id);
+    if(!lead)return fail(res,404,'Lead not found');
+    if(lead.order_id||lead.stage==='closed')return fail(res,409,'This lead already has an order or is closed.');
+    const item=await db.prepare('SELECT name,stock FROM catalog WHERE id=? AND business_id=? AND published=TRUE').get(productId,b.id);
+    if(!item||item.stock<quantity)return fail(res,409,'That product or quantity is unavailable.');
+    const token=leadLinks.create(b.id,id,productId,quantity);
+    await log(b.id,user.id,'lead.checkout_link_created',{leadId:id,productId,quantity});
+    return json(res,200,{path:'/s/'+slug+'#checkout='+token,product:item.name});
+  }
+  return fail(res,404,'Route not found');
+}
 if(sub==='products'&&req.method==='GET')return json(res,200,(await db.prepare('SELECT * FROM catalog WHERE business_id=? ORDER BY created_at DESC').all(b.id)).map(productRow));
 if(sub==='products'&&req.method==='POST'){if(!['owner','manager'].includes(b.role))return fail(res,403,'Insufficient permissions');const d=await body(req);if(typeof d.name!=='string'||!d.name.trim()||d.name.length>150||!money(d.price)||!Number.isSafeInteger(d.stock)||d.stock<0||d.stock>1e9)return fail(res,400,'Invalid product');const id=randomUUID();await db.prepare('INSERT INTO catalog(id,business_id,name,description,category,price,stock,published) VALUES(?,?,?,?,?,?,?,TRUE)').run(id,b.id,d.name.trim(),String(d.description||'').slice(0,5000),String(d.category||'').slice(0,100),d.price,d.stock);await log(b.id,user.id,'product.created',{id});return json(res,201,{id});}
 if(sub.startsWith('products/')&&req.method==='PATCH'){

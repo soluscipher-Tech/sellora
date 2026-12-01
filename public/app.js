@@ -69,12 +69,19 @@ async function dashboard(){const slug=state.active;const b=state.me.businesses.f
 const switchStore=$('select',{'aria-label':'Switch business'},state.me.businesses.map(business=>$('option',{value:business.slug,text:business.name})));
 switchStore.value=slug;
 switchStore.onchange=()=>{state.active=switchStore.value;state.tab='overview';dashboard()};
-const sidebar=$('aside',{class:'sidebar'},$('h3',{text:'✦ '+b.name}),state.me.businesses.length>1?switchStore:null,...['Overview','Products','Orders','Customers','Storefront','AI assistant'].map((x,i)=>navBtn(x,['◫','▦','▤','○','◈','✦'][i])),$('hr'),button('＋ New business',()=>{onboarding()},true),button('↗ View store',()=>location.assign('/s/'+slug),true),button('Sign out',async()=>{await api('/api/auth/logout','POST');state.me=null;authView()},true));const content=$('section');let tab=state.tab;if(tab==='overview'){content.append($('div',{class:'row'},$('div',{},$('span',{class:'eyebrow',text:'BUSINESS OVERVIEW'}),$('h1',{text:'Your business, at a glance.'})),$('span',{class:'pill',text:'Local preview'})),$('div',{class:'grid'},...[[money(insights.paid_revenue),'Verified paid sales'],[String(insights.pending_orders),'Open orders'],[String(items.length),'Products listed']].map(([num,title])=>$('div',{class:'card stat'},$('p',{class:'muted',text:title}),$('strong',{text:num})))),$('div',{class:'grid two',style:'margin-top:18px'},$('div',{class:'card'},$('h3',{text:'Low-stock alerts'}),...(insights.low_stock.length?insights.low_stock.map(x=>$('p',{text:`${x.name} · ${x.stock} remaining`})):[ $('p',{class:'muted',text:'No low stock products.'}) ])),$('div',{class:'card'},$('h3',{text:'Get started'}),$('p',{class:'muted',text:'Add products, share your store, and manage orders in one place.'}),button('Add a product →',()=>{state.tab='products';dashboard()}))))}
+const sidebar=$('aside',{class:'sidebar'},$('h3',{text:'✦ '+b.name}),state.me.businesses.length>1?switchStore:null,...['Overview','Products','Orders','Customers','Sales Inbox','Storefront','AI assistant'].map((x,i)=>navBtn(x,['◫','▦','▤','○','↗','◈','✦'][i])),$('hr'),button('＋ New business',()=>{onboarding()},true),button('↗ View store',()=>location.assign('/s/'+slug),true),button('Sign out',async()=>{await api('/api/auth/logout','POST');state.me=null;authView()},true));const content=$('section');let tab=state.tab;if(tab==='overview'){content.append($('div',{class:'row'},$('div',{},$('span',{class:'eyebrow',text:'BUSINESS OVERVIEW'}),$('h1',{text:'Your business, at a glance.'})),$('span',{class:'pill',text:'Local preview'})),$('div',{class:'grid'},...[[money(insights.paid_revenue),'Verified paid sales'],[String(insights.pending_orders),'Open orders'],[String(items.length),'Products listed']].map(([num,title])=>$('div',{class:'card stat'},$('p',{class:'muted',text:title}),$('strong',{text:num})))),$('div',{class:'grid two',style:'margin-top:18px'},$('div',{class:'card'},$('h3',{text:'Low-stock alerts'}),...(insights.low_stock.length?insights.low_stock.map(x=>$('p',{text:`${x.name} · ${x.stock} remaining`})):[ $('p',{class:'muted',text:'No low stock products.'}) ])),$('div',{class:'card'},$('h3',{text:'Get started'}),$('p',{class:'muted',text:'Add products, share your store, and manage orders in one place.'}),button('Add a product →',()=>{state.tab='products';dashboard()}))))}
 if(tab==='products'){content.append($('div',{class:'row'},$('h1',{text:'Products'}),$('span',{class:'pill',text:items.length+' products'})),$('div',{class:'card'},$('h3',{text:'Create product'}),form([['name','Product name','text',{required:true,maxlength:150}],['description','Description','textarea',{}],['category','Category','text',{}],['price','Price in naira','number',{min:0,step:'.01',required:true}],['stock','Units in stock','number',{min:0,step:1,required:true}]],'Save product',async d=>{await api(`/api/stores/${slug}/products`,'POST',{name:d.name,description:d.description,category:d.category,price:Math.round(Number(d.price)*100),stock:Number(d.stock)});await dashboard()})),$('div',{class:'card',style:'margin-top:18px'},$('h3',{text:'Your catalogue'}),...(!items.length?[$('div',{class:'empty',text:'No products yet. Create your first product above.'})]:items.map(x=>$('div',{class:'row',style:'border-bottom:1px solid #edf1eb;padding:10px 0'},$('span',{text:x.name}),$('span',{text:money(x.price)+' · '+x.stock+' left'}),button('Stock +1',async()=>{try{await api(`/api/stores/${slug}/products/${x.id}`,'PATCH',{stock:x.stock+1});await dashboard()}catch(e){alert(e.message)}},true),button(x.published?'Hide':'Publish',async()=>{try{await api(`/api/stores/${slug}/products/${x.id}`,'PATCH',{published:!Boolean(x.published)});await dashboard()}catch(e){alert(e.message)}},true))))))}
 if(tab==='orders'){
 const wrap=$('div',{class:'card scroll'});
 if(!orders.length)wrap.append($('div',{class:'empty',text:'Orders from your storefront appear here.'}));
 else{const table=$('table',{class:'table'});const header=$('tr');for(const title of ['Order','Customer','Total','Status','Payment','Actions'])header.append($('th',{text:title}));table.append($('thead',{},header));const tbody=$('tbody');for(const o of orders){let next={new:'accepted',accepted:'processing',processing:'dispatched',dispatched:'delivered'}[o.status];const action=$('td');if(o.receipt_url)action.append($('a',{class:'button',href:o.receipt_url,target:'_blank',rel:'noopener noreferrer',text:'View receipt'}));if(next)action.append(button('Mark '+next,async()=>{try{await api(`/api/stores/${slug}/orders/${o.id}`,'PATCH',{status:next});await dashboard()}catch(e){alert(e.message)}}));if(['new','accepted','processing'].includes(o.status))action.append(button('Cancel',async()=>{if(!confirm('Cancel this order and restore its stock?'))return;try{await api(`/api/stores/${slug}/orders/${o.id}`,'PATCH',{status:'cancelled'});await dashboard()}catch(e){alert(e.message)}},true));tbody.append($('tr',{},...[[o.id.slice(0,8)],[o.customer_name],[money(o.total)],[o.status],[o.payment_status]].map(x=>$('td',{text:x[0]})),action))}table.append(tbody);wrap.append(table)}content.append($('h1',{text:'Orders'}),wrap)
+}
+if(tab==='sales inbox'){
+  try{
+    const leads=await api(`/api/stores/${slug}/leads`);
+    if(state.active!==slug||state.tab!==tab)return;
+    content.append(salesInbox(slug,leads,items));
+  }catch(error){content.append($('p',{class:'error',text:error.message}))}
 }
 if(tab==='customers')content.append(customerView(orders));
 if(tab==='storefront'){content.append($('h1',{text:'Your storefront'}),$('div',{class:'card'},$('h3',{text:'Share your unique link'}),$('p',{},$('a',{href:'/s/'+slug,text:location.origin+'/s/'+slug})),$('p',{class:'muted',text:'Theme colour controls the storefront’s visual appearance.'}),form([['theme','Brand colour (hex)','color',{value:b.theme||'#166534'}]],'Save brand colour',async d=>{await api(`/api/stores/${slug}/theme`,'PATCH',{theme:d.theme});b.theme=d.theme;await dashboard()})))}
@@ -82,6 +89,74 @@ if(tab==='ai assistant'){content.append($('h1',{text:'Sellora Intelligence'}),$(
 render($('div',{class:'layout'},sidebar,content))}
 function assistant(content,insights,products,orders,mode='summary'){const target=content.querySelector('#assistant-answer');if(!target)return;target.textContent=mode==='stock'?(insights.low_stock.length?'Products with five or fewer units: '+insights.low_stock.map(x=>`${x.name} (${x.stock})`).join(', '):'No products are currently at or below five units.'):`You have ${products.length} products, ${insights.pending_orders} open orders and ${money(insights.paid_revenue)} in verified paid sales. ${insights.low_stock.length} products have low stock. Payments are not integrated in this preview, so paid sales will remain zero until verified payment processing is implemented.`}
 function voice(content,insights,products,orders){const target=content.querySelector('#assistant-answer');const Speech=window.SpeechRecognition||window.webkitSpeechRecognition;if(!Speech){target.textContent='Speech recognition is unavailable in this browser. Use the on-screen assistant questions instead.';return}const s=new Speech();s.lang='en-NG';s.onresult=e=>{const spoken=e.results[0][0].transcript.toLowerCase();assistant(content,insights,products,orders,spoken.includes('stock')?'stock':'summary');target.prepend($('p',{class:'muted',text:'Heard: '+spoken}))};s.onerror=()=>target.textContent='Microphone recognition failed or permission was denied.';s.start()}
+function salesInbox(slug,leads,products){
+  const endpoint='/api/stores/'+slug+'/leads';
+  const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Lagos',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+  const labels={new:'New',interested:'Interested',checkout_started:'Checkout started',paid:'Paid',closed:'Closed',cancelled:'Order cancelled',refunded:'Refunded'};
+  const active=lead=>['new','interested','checkout_started'].includes(lead.status);
+  const due=leads.filter(lead=>active(lead)&&lead.follow_up&&lead.follow_up<=today).length;
+  const paid=leads.filter(lead=>lead.status==='paid').length;
+  const confirmedStatuses=['new','interested','closed'];
+  function editor(lead){
+    const panel=form([
+      ['name','Lead name','text',{value:lead?.name??'',required:true,maxlength:150}],
+      ['phone','Phone (optional)','tel',{value:lead?.phone??'',maxlength:35}],
+      ['notes','Conversation notes','textarea',{maxlength:2000}],
+      ['follow_up','Follow-up date','date',{value:lead?.follow_up??''}]
+    ],lead?'Save lead':'Add lead',async data=>{
+      data.stage=stage.value;
+      await api(lead?endpoint+'/'+lead.id:endpoint,lead?'PATCH':'POST',data);
+      await dashboard();
+    });
+    panel.elements.namedItem('notes').value=lead?.notes??'';
+    const stage=$('select',{name:'stage'},confirmedStatuses.map(key=>$('option',{value:key,text:labels[key]})));
+    stage.value=lead?.stage??'new';
+    panel.insertBefore($('label',{},'Lead stage',stage),panel.querySelector('button[type=submit]'));
+    return panel;
+  }
+  const available=products.filter(product=>product.published&&product.stock>0);
+  function checkoutDraft(lead){
+    if(lead.order_id||lead.stage==='closed')return null;
+    if(!available.length)return $('p',{class:'muted',text:'Publish an in-stock product to create a checkout link.'});
+    const output=$('div',{role:'status'});
+    const draft=form([['quantity','Quantity','number',{required:true,min:1,max:1000,step:1,value:1}]],'Generate checkout link',async data=>{
+      const response=await api(endpoint+'/'+lead.id+'/checkout-link','POST',{productId:data.productId,quantity:Number(data.quantity)});
+      const link=new URL(response.path,location.origin).href;
+      const text=`Hi ${lead.name}, here’s your checkout link for ${data.quantity} × ${response.product}. You can review your bag before placing the order: ${link}`;
+      const message=$('textarea',{readonly:true,rows:4,'aria-label':'Follow-up draft'});
+      message.value=text;
+      const copy=button('Copy draft',async()=>{
+        try{await navigator.clipboard.writeText(text);copy.textContent='Copied'}catch{message.focus();message.select()}
+      },true);
+      output.replaceChildren($('p',{},$('a',{href:link,target:'_blank',rel:'noopener noreferrer',text:'Open checkout link'})),
+        $('label',{class:'form'},'Follow-up draft',message),copy);
+    });
+    const select=$('select',{name:'productId'},available.map(item=>$('option',{value:item.id,text:item.name+' · '+money(item.price)})));
+    draft.prepend($('label',{},'Product',select));
+    return $('section',{class:'lead-checkout'},$('h3',{text:'Prepare a checkout link'}),draft,output);
+  }
+  const filter=$('select',{'aria-label':'Filter leads'},
+    ...[['all','All leads'],['due','Follow-up due'],...Object.entries(labels)].map(([value,text])=>$('option',{value,text})));
+  const list=$('div',{class:'lead-list'});
+  function draw(){
+    const matches=leads.filter(lead=>filter.value==='all'||filter.value===lead.status||
+      (filter.value==='due'&&active(lead)&&lead.follow_up&&lead.follow_up<=today));
+    list.replaceChildren(...(matches.length?matches.map(lead=>$('details',{class:'card lead-card'},
+      $('summary',{},$('strong',{text:lead.name}),$('span',{class:'pill',text:labels[lead.status]??lead.status})),
+      lead.follow_up?$('p',{class:'muted',text:'Follow up '+lead.follow_up}):null,
+      lead.order_id?$('p',{class:'muted',text:'Linked order '+lead.order_id.slice(0,8)}):null,
+      editor(lead),checkoutDraft(lead)
+    )):[$('p',{class:'empty',text:'No leads in this view.'})]));
+  }
+  filter.addEventListener('change',draw);
+  draw();
+  return $('section',{},$('h1',{text:'Sales Inbox'}),
+    $('div',{class:'grid'},...[['Leads',leads.length],['Follow-ups due',due],['Paid orders from leads',paid]].map(([title,total])=>
+      $('div',{class:'card stat'},$('p',{class:'muted',text:title}),$('strong',{text:total})))),
+    $('details',{class:'card lead-card'},$('summary',{},$('strong',{text:'Add a lead'})),editor()),
+    $('label',{class:'form lead-filter'},'Show leads',filter),list);
+}
+
 function customerView(orders){
   const customers=new Map();
   for(const order of orders){
@@ -148,6 +223,8 @@ async function store(slug){
   const catalogue=new Map(data.products.map(item=>[item.id,item]));
   let cart=[];
   let checkoutPending=false;
+  let leadToken=new URLSearchParams(location.hash.slice(1)).get('checkout');
+  let preparedMessage='';
   try{
     const stored=JSON.parse(localStorage.getItem(storageKey)??'[]');
     if(Array.isArray(stored)){
@@ -161,6 +238,24 @@ async function store(slug){
       cart=[...valid.values()];
     }
   }catch{}
+  if(leadToken){
+    const [,productId,quantity,expires,signature]=leadToken.split('.');
+    const product=catalogue.get(productId);
+    const requested=Number(quantity);
+    if(!/^[a-f0-9]{64}$/.test(signature??'')||!/^\d{13}$/.test(expires??'')||Number(expires)<Date.now()){
+      leadToken=null;
+      preparedMessage='This checkout link has expired or is invalid. You can still shop below.';
+    }else if(product?.stock>=requested&&Number.isInteger(requested)&&requested>0&&requested<=1000){
+      const line=cart.find(item=>item.id===productId);
+      if(line)line.quantity=Math.max(line.quantity,requested);
+      else if(cart.length<30)cart.push({...product,quantity:requested});
+      preparedMessage=cart.some(item=>item.id===productId)
+        ? 'Your checkout link is ready. Review your bag before placing the order.'
+        : 'Your bag is full. Remove an item and reopen the link to add the selected product.';
+    }else{
+      preparedMessage='The selected quantity is unavailable. You can choose other items or contact the store.';
+    }
+  }
   const saveCart=()=>{
     try{localStorage.setItem(storageKey,JSON.stringify(cart.map(({id,quantity})=>({id,quantity}))))}catch{}
   };
@@ -206,13 +301,14 @@ async function store(slug){
     msg(notice,'Placing your order…');
     try{
       const fields=Object.fromEntries(new FormData(checkout));
-      const result=await api(endpoint+'/orders','POST',{...fields,items:cart.map(({id,quantity})=>({id,quantity}))});
+      const result=await api(endpoint+'/orders','POST',{...fields,items:cart.map(({id,quantity})=>({id,quantity})),...(leadToken&&{lead_token:leadToken})});
       const message=`Hello, I placed order ${result.id.slice(0,8)} at ${data.store.name}. Total: ${money(result.total)}. Please confirm payment and delivery.`;
       confirmation.replaceChildren($('div',{class:'card storefront-bag'},$('h2',{text:'Order received'}),
         $('p',{text:`Order ${result.id.slice(0,8)} · ${money(result.total)} · Awaiting payment`}),
         $('div',{class:'btnrow'},
           whatsapp?$('a',{class:'button',href:'https://wa.me/'+whatsapp+'?text='+encodeURIComponent(message),target:'_blank',rel:'noopener noreferrer',text:'Send order via WhatsApp'}):null,
           $('a',{class:'button secondary',href:result.receipt_url,target:'_blank',rel:'noopener noreferrer',text:'View order confirmation and receipt'}))));
+      if(leadToken){leadToken=null;history.replaceState(null,'',location.pathname+location.search)}
       cart=[];checkout.reset();msg(notice,'');saveCart();drawBag();
     }catch(error){msg(notice,error.message,true)}
     finally{checkoutPending=false;submit.disabled=false}
@@ -227,7 +323,7 @@ async function store(slug){
   });
   const banner=$('header',{class:'store-banner',style:`background:linear-gradient(110deg,${data.store.theme},#172b28)`},
     $('div',{class:'row'},$('h1',{text:data.store.name}),$('a',{class:'button secondary',href:'#bag',text:'View bag'})));
-  render(banner,shopperAssistant(slug,addToCart,handoff),
+  render(banner,preparedMessage?$('p',{class:'notice',text:preparedMessage}):null,shopperAssistant(slug,addToCart,handoff),
     $('section',{class:'store-catalogue'},$('h2',{text:'Catalogue'}),feedback,products.length?$('div',{class:'grid'},products):$('div',{class:'empty',text:'This storefront has no products yet.'})),
     confirmation,bag,handoff?$('p',{},handoff):null);
   drawBag();
